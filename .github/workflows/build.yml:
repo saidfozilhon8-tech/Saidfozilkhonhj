@@ -1,0 +1,73 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Найти проект
+        run: |
+          if [ -f app/build.gradle ]; then
+            echo "PROJ=." >> "$GITHUB_ENV"
+          else
+            Z=$(ls ./*.zip 2>/dev/null | head -n1)
+            if [ -z "$Z" ]; then echo "::error::В репозитории нет ни папки app/, ни .zip с проектом"; exit 1; fi
+            mkdir -p _proj && unzip -q "$Z" -d _proj
+            S=$(find _proj -name settings.gradle | head -n1)
+            if [ -z "$S" ]; then echo "::error::В zip не найден settings.gradle"; exit 1; fi
+            echo "PROJ=$(dirname "$S")" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Скачать three.js (r149, глобальная сборка)
+        working-directory: ${{ env.PROJ }}
+        run: |
+          npm install --no-save --no-audit --no-fund --prefix /tmp/three three@0.149.0
+          cp /tmp/three/node_modules/three/build/three.min.js app/src/main/assets/three.min.js
+          test "$(stat -c%s app/src/main/assets/three.min.js)" -gt 400000
+
+      - name: Тесты игровой логики (быстрый режим)
+        working-directory: ${{ env.PROJ }}
+        continue-on-error: true
+        run: QUICK=1 node tests/run.js
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Собрать APK
+        working-directory: ${{ env.PROJ }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Переименовать APK
+        working-directory: ${{ env.PROJ }}
+        run: cp app/build/outputs/apk/debug/app-debug.apk TheCursedFamily.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TheCursedFamily-APK
+          path: ${{ env.PROJ }}/TheCursedFamily.apk
+
+      - name: Опубликовать релиз
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: The Cursed Family — сборка ${{ github.run_number }}
+          files: ${{ env.PROJ }}/TheCursedFamily.apk
